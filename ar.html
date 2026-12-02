@@ -8,6 +8,54 @@
       content="شاهد البوابات المنطقية بتقنية الواقع المعزز ثلاثي الأبعاد">
     <link rel="stylesheet" href="css/style.css">
     <script src="https://aframe.io/releases/1.8.0/aframe.min.js"></script>
+    <script>
+    /* اختبار الاصطدام (hit-test) خاص بنا: يحرّك العلامة الخضراء باستمرار ولا يثبّتها بـ Anchor
+       (مكوّن ar-hit-test الجاهز كان يثبّت الهدف في مكانه بعد أول ضغطة) */
+    AFRAME.registerComponent('logic-hit-test',{
+      schema:{target:{type:'string',default:'#reticle'}},
+      init:function(){
+        const sceneEl=this.el;
+        const THREE=AFRAME.THREE;
+        this.source=null;
+        this.found=false;
+        this.matrix=new THREE.Matrix4();
+        this.scaleTmp=new THREE.Vector3();
+        this.targetEl=null;
+        sceneEl.addEventListener('enter-vr',()=>{
+          if(!sceneEl.is('ar-mode')) return;
+          const session=sceneEl.renderer.xr.getSession();
+          if(!session||!session.requestHitTestSource) return;
+          this.targetEl=sceneEl.querySelector(this.data.target);
+          this.found=false;
+          session.requestReferenceSpace('viewer')
+            .then(space=>session.requestHitTestSource({space}))
+            .then(src=>{ this.source=src; sceneEl.emit('logic-hit-test-start'); })
+            .catch(err=>console.warn('hit-test source failed:',err));
+          session.addEventListener('end',()=>{ this.source=null; this.found=false; },{once:true});
+        });
+      },
+      tick:function(){
+        const sceneEl=this.el;
+        if(!this.source||!this.targetEl||!sceneEl.is('ar-mode')) return;
+        const frame=sceneEl.frame;
+        const refSpace=sceneEl.renderer.xr.getReferenceSpace();
+        if(!frame||!refSpace) return;
+        const results=frame.getHitTestResults(this.source);
+        const obj=this.targetEl.object3D;
+        if(results.length>0){
+          const pose=results[0].getPose(refSpace);
+          if(pose){
+            this.matrix.fromArray(pose.transform.matrix);
+            this.matrix.decompose(obj.position,obj.quaternion,this.scaleTmp);
+            obj.visible=true;
+            if(!this.found){ this.found=true; sceneEl.emit('logic-hit-test-achieved'); }
+            return;
+          }
+        }
+        obj.visible=false;
+      }
+    });
+    </script>
     <style>
     .ar-view { display:none; position:fixed; inset:0; z-index:2000; background:#000; }
     .ar-view.active { display:block; }
@@ -22,6 +70,8 @@
     #arOverlay .ar-help { position:absolute; bottom:max(90px, calc(env(safe-area-inset-bottom) + 70px)); left:50%; transform:translateX(-50%); width:max-content; max-width:calc(100% - 36px); padding:10px 15px; border-radius:12px; background:rgba(10,16,32,.72); color:#fff; text-align:center; font-size:13px; }
     #startArBtn:disabled { opacity:.6; cursor:wait; }
     .ar-error { color:#ff8b8b; margin-top:12px; font-size:.9rem; }
+    .ar-gesture { position:absolute; inset:0; touch-action:none; }
+    #arOverlay.xr .ar-gesture { pointer-events:auto; }
     a-scene { touch-action: manipulation; }
     @media (max-width:600px) { #arOverlay .ar-status { top:74px; } #arOverlay .ar-close { top:16px; } }
   </style>
@@ -136,7 +186,7 @@
         webxr="optionalFeatures: hit-test, dom-overlay; overlayElement: #arOverlay;"
         xr-mode-ui="XRMode: ar"
         renderer="alpha: true"
-        ar-hit-test="target: #reticle"
+        logic-hit-test="target: #reticle"
         embedded>
         <a-camera></a-camera>
         <a-entity light="type: ambient; intensity: 1"></a-entity>
@@ -156,6 +206,7 @@
       </a-scene>
 
       <div class="ar-overlay" id="arOverlay">
+        <div class="ar-gesture" id="arGesture"></div>
         <button class="ar-close" type="button" onclick="stopAR()"
           aria-label="إغلاق التجربة">×</button>
         <div class="ar-status" id="arStatus">وجّه الكاميرا نحو سطح واضح</div>
@@ -210,7 +261,7 @@
         hpSearch:'وجّه الكاميرا إلى الأرض أو الطاولة',
         stFound:'تم اكتشاف سطح مناسب',
         hpFound:'اضغط على الشاشة لتثبيت البوابة هنا',
-        hpPlaced:'يمكنك التحرك حول المجسم لمشاهدته من زوايا مختلفة'
+        hpPlaced:'اسحب بإصبع للتدوير، وبإصبعين للتكبير والتصغير، واضغط لنقله إلى العلامة الخضراء'
       },
       en:{
         skip:'Skip to content',
@@ -237,7 +288,7 @@
         hpSearch:'Point the camera at the floor or a table',
         stFound:'Surface detected',
         hpFound:'Tap the screen to place the gate here',
-        hpPlaced:'Walk around the model to view it from different angles'
+        hpPlaced:'Drag with one finger to rotate, pinch to resize, tap to move it to the green marker'
       }
     };
     function curLang(){return window.currentLang==='en'?'en':'ar';}
@@ -327,7 +378,7 @@
         `<a-sphere position="-1.12 ${y} 0" radius="0.055" color="${c}"></a-sphere>`+
         `<a-text value="${label}" position="-1.12 ${y+0.15} 0" align="center" color="#ffffff" width="1.2"></a-text>`;
 
-      return `<a-entity gate-shape="type:${type};color:${color}" position="0 0.55 0"></a-entity>`+
+      return '<a-entity position="0 0.35 0">'+`<a-entity gate-shape="type:${type};color:${color}" position="0 0.55 0"></a-entity>`+
         (isNot?input(0.55,'A','#00d4ff'):input(0.75,'A','#00d4ff')+input(0.35,'B','#8b5cf6'))+
         (inverted?`<a-sphere position="${tipX+0.075} 0.55 0" radius="0.075" color="#ffffff" material="metalness:0.1;roughness:0.2"></a-sphere>`:'')+
         wire(outStart,outEnd,0.55,'#00ff88')+
@@ -336,7 +387,7 @@
         `<a-text value="${type}" position="0 1.18 0" align="center" color="${color}" width="3"></a-text>`+
         `<a-text value="${FORMULA_3D[type]}" position="0 -0.02 0" align="center" color="#ffffff" width="2.8"></a-text>`+
         `<a-text value="${info.nameEn}" position="0 -0.27 0" align="center" color="${color}" width="3"></a-text>`+
-        `<a-box position="0 -0.65 0" width="2.8" height="0.05" depth="0.9" color="#263449" material="metalness:0.45;roughness:0.4"></a-box>`;
+        '</a-entity>';
     }
 
     function setARStatus(message,help){
@@ -422,66 +473,134 @@
       }
     }
 
+    /* ---------- حالة المجسم (موضع / حجم / دوران) ---------- */
+    const SCALE_MIN=0.05, SCALE_MAX=1.5, SCALE_DEFAULT=0.2;
+    let gatePlaced=false, gateScale=SCALE_DEFAULT, gateYaw=0;
+
+    function applyGateTransform(){
+      const gate=document.querySelector('#gateAnchor');
+      if(!gate) return;
+      gate.object3D.scale.setScalar(gateScale);
+      gate.object3D.rotation.set(0,gateYaw,0);
+    }
+
+    function placeGate(){
+      const scene=document.querySelector('#logicArScene');
+      const reticle=scene.querySelector('#reticle');
+      const gate=scene.querySelector('#gateAnchor');
+      if(!reticle.object3D.visible) return;
+
+      const THREE=AFRAME.THREE;
+      const pos=reticle.object3D.getWorldPosition(new THREE.Vector3());
+
+      // أول مرة فقط: نوجّه البوابة نحو الكاميرا. بعد ذلك نحتفظ بدوران المستخدم
+      if(!gatePlaced && scene.camera){
+        const camPos=new THREE.Vector3();
+        scene.camera.getWorldPosition(camPos);
+        gateYaw=Math.atan2(camPos.x-pos.x,camPos.z-pos.z);
+      }
+
+      // أصل المجسم عند أدنى نقطة فيه، فيوضع مباشرة على السطح
+      gate.object3D.position.set(pos.x,pos.y,pos.z);
+      applyGateTransform();
+      gate.setAttribute('visible',true);
+      gatePlaced=true;
+
+      const info=GATE_INFO[selectedGate];
+      const en=curLang()==='en';
+      setARStatus(
+        (en?info.nameEn:info.nameAr)+' — '+info.formula,
+        (en?info.descEn:info.desc)+'. '+t('hpPlaced')
+      );
+    }
+
+    /* ---------- اللمس: سحب = تدوير، إصبعان = تكبير/تصغير/تدوير، ضغطة = نقل ---------- */
+    function attachGestures(layer){
+      const g={mode:null,startX:0,startY:0,lastX:0,startT:0,moved:false,startDist:1,startScale:SCALE_DEFAULT,startAngle:0,startYaw:0};
+      const dist=(a,b)=>Math.hypot(a.clientX-b.clientX,a.clientY-b.clientY);
+      const ang=(a,b)=>Math.atan2(b.clientY-a.clientY,b.clientX-a.clientX);
+
+      layer.addEventListener('touchstart',e=>{
+        e.preventDefault();
+        if(e.touches.length===1){
+          const p=e.touches[0];
+          g.mode='one'; g.moved=false; g.startT=Date.now();
+          g.startX=g.lastX=p.clientX; g.startY=p.clientY;
+        }else if(e.touches.length===2){
+          const [a,b]=[e.touches[0],e.touches[1]];
+          g.mode='two'; g.moved=true;
+          g.startDist=Math.max(dist(a,b),1); g.startScale=gateScale;
+          g.startAngle=ang(a,b); g.startYaw=gateYaw;
+        }
+      },{passive:false});
+
+      layer.addEventListener('touchmove',e=>{
+        e.preventDefault();
+        if(!gatePlaced) return;
+        if(g.mode==='one' && e.touches.length===1){
+          const p=e.touches[0];
+          if(Math.hypot(p.clientX-g.startX,p.clientY-g.startY)>10) g.moved=true;
+          if(g.moved){
+            gateYaw+=(p.clientX-g.lastX)*0.012;
+            applyGateTransform();
+          }
+          g.lastX=p.clientX;
+        }else if(g.mode==='two' && e.touches.length===2){
+          const [a,b]=[e.touches[0],e.touches[1]];
+          gateScale=Math.min(SCALE_MAX,Math.max(SCALE_MIN,g.startScale*dist(a,b)/g.startDist));
+          gateYaw=g.startYaw-(ang(a,b)-g.startAngle);
+          applyGateTransform();
+        }
+      },{passive:false});
+
+      layer.addEventListener('touchend',e=>{
+        e.preventDefault();
+        if(e.touches.length===0){
+          // ضغطة قصيرة بدون سحب = نقل المجسم إلى العلامة الخضراء
+          if(g.mode==='one' && !g.moved && Date.now()-g.startT<400) placeGate();
+          g.mode=null;
+        }else if(e.touches.length===1){
+          // رفعنا أحد الإصبعين: نكمل بإصبع واحد بدون اعتبارها ضغطة
+          g.mode='one'; g.moved=true; g.lastX=e.touches[0].clientX;
+        }
+      },{passive:false});
+
+      layer.addEventListener('touchcancel',()=>{ g.mode=null; });
+    }
+
     function attachARSceneEvents(scene){
       const reticle=scene.querySelector('#reticle');
       const gate=scene.querySelector('#gateAnchor');
       const overlay=document.getElementById('arOverlay');
-      let placed=false;
 
-      // الضغط على عناصر الـ overlay لا يُحسب كاختيار لوضع البوابة
+      // الضغط على عناصر الـ overlay لا يُحسب كاختيار XR (اللمس تتولاه طبقة الإيماءات)
       overlay.addEventListener('beforexrselect',e=>e.preventDefault());
+      attachGestures(document.getElementById('arGesture'));
 
       scene.addEventListener('enter-vr',()=>{
         if(scene.is('ar-mode')){
-          placed=false;
+          gatePlaced=false; gateScale=SCALE_DEFAULT; gateYaw=0;
+          applyGateTransform();
           gate.setAttribute('visible',false);
           reticle.setAttribute('visible',false);
+          overlay.classList.add('xr');
           setARStatus(t('stScan'),t('hpScan'));
         }
       });
 
-      scene.addEventListener('ar-hit-test-start',()=>{
-        if(!placed) setARStatus(t('stSearch'),t('hpSearch'));
+      scene.addEventListener('logic-hit-test-start',()=>{
+        if(!gatePlaced) setARStatus(t('stSearch'),t('hpSearch'));
       });
 
-      scene.addEventListener('ar-hit-test-achieved',()=>{
-        if(!placed){
-          reticle.setAttribute('visible',true);
-          setARStatus(t('stFound'),t('hpFound'));
-        }
+      scene.addEventListener('logic-hit-test-achieved',()=>{
+        if(!gatePlaced) setARStatus(t('stFound'),t('hpFound'));
       });
 
-      scene.addEventListener('ar-hit-test-select',()=>{
-        if(placed || !reticle.object3D.visible) return;
-
-        const THREE=AFRAME.THREE;
-        const position=reticle.object3D.getWorldPosition(new THREE.Vector3());
-        const camera=scene.camera;
-        const cameraPosition=new THREE.Vector3();
-        if(camera) camera.getWorldPosition(cameraPosition);
-
-        // 0.135 = (0.65 + 0.025) × 0.2  → قاعدة المجسم تلامس السطح تمامًا
-        gate.object3D.position.set(position.x,position.y+0.135,position.z);
-        if(camera){
-          const dx=cameraPosition.x-position.x;
-          const dz=cameraPosition.z-position.z;
-          gate.object3D.rotation.set(0,Math.atan2(dx,dz),0);
-        }
-
-        gate.setAttribute('visible',true);
-        reticle.setAttribute('visible',false);
-        placed=true;
-
-        // الاسم والوصف يظهران في الـ overlay لأنه يدعم العربية
-        const info=GATE_INFO[selectedGate];
-        const en=curLang()==='en';
-        setARStatus(
-          (en?info.nameEn:info.nameAr)+' — '+info.formula,
-          (en?info.descEn:info.desc)+'. '+t('hpPlaced')
-        );
+      // نؤجل التنظيف قليلًا حتى ينهي A-Frame إغلاق الجلسة بنفسه قبل إخفاء المشهد
+      scene.addEventListener('exit-vr',()=>{
+        overlay.classList.remove('xr');
+        setTimeout(cleanupARScene,300);
       });
-
-      scene.addEventListener('exit-vr',()=>{ cleanupARScene(); });
     }
 
     function cleanupARScene(){
@@ -493,16 +612,18 @@
       const reticle=scene&&scene.querySelector('#reticle');
 
       // نحذف المجسم لتبدأ أي جلسة لاحقة نظيفة
+      // لا نحذف عناصر المجسم هنا (تجنبًا للتعليق أثناء إغلاق الجلسة)، بل نخفيه فقط
+      // وسيُعاد بناؤه من الصفر في startAR عند التشغيل التالي
       if(gate){
         gate.setAttribute('visible',false);
-        gate.innerHTML='';
         gate.object3D.position.set(0,0,0);
         gate.object3D.rotation.set(0,0,0);
       }
       if(reticle) reticle.setAttribute('visible',false);
 
       document.getElementById('arView').classList.remove('active');
-      document.getElementById('arOverlay').classList.remove('active');
+      document.getElementById('arOverlay').classList.remove('active','xr');
+      gatePlaced=false;
       document.getElementById('arInstructions').style.display='';
       arActive=false;
       setARStatus('','');
@@ -510,12 +631,16 @@
 
     async function stopAR(){
       const scene=document.querySelector('#logicArScene');
-      const session=scene&&scene.renderer&&scene.renderer.xr&&scene.renderer.xr.getSession();
-      if(session){
-        try{ await session.end(); }
-        catch(err){ console.warn('Could not end XR session:',err); }
+      const inXR=scene&&(scene.is('ar-mode')||scene.is('vr-mode'));
+      if(inXR){
+        // exitVR ينهي الجلسة بالطريقة التي يتوقعها A-Frame (بدل session.end() المباشر)
+        try{ await scene.exitVR(); }
+        catch(err){ console.warn('Could not exit XR:',err); }
+        // احتياطًا إن لم يصل حدث exit-vr لأي سبب
+        setTimeout(cleanupARScene,600);
+      }else{
+        cleanupARScene();
       }
-      cleanupARScene();
     }
 
     /* ---------- القائمة واللغة ---------- */
